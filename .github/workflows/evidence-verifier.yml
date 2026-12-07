@@ -1,0 +1,105 @@
+name: evidence-verifier
+
+on:
+  pull_request:
+    paths:
+      - 'cmd/artex-evidence-verify/**'
+      - 'evidence/exportverify/**'
+      - 'scripts/package-evidence-verifier.sh'
+      - 'docs/EVIDENCE_VERIFY.md'
+      - 'LICENSE'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/evidence-verifier.yml'
+      - '.github/workflows/release.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'cmd/artex-evidence-verify/**'
+      - 'evidence/exportverify/**'
+      - 'scripts/package-evidence-verifier.sh'
+      - 'docs/EVIDENCE_VERIFY.md'
+      - 'LICENSE'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/evidence-verifier.yml'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Verifier regression tests
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: go test -race ./evidence/exportverify ./cmd/artex-evidence-verify
+      - name: Check packaging script
+        run: shellcheck -S warning scripts/package-evidence-verifier.sh
+      - name: Build standalone distribution
+        run: bash scripts/package-evidence-verifier.sh "${{ matrix.goos }}" "${{ matrix.goarch }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-verifier-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/artex-evidence-verify-*.zip
+          if-no-files-found: error
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: evidence-verifier-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ runner.temp }}/evidence-roundtrip
+      - name: Check the downloaded distribution
+        env:
+          TARGET_OS: ${{ matrix.goos }}
+          TARGET_ARCH: ${{ matrix.goarch }}
+          ROUNDTRIP_DIR: ${{ runner.temp }}/evidence-roundtrip
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+          import zipfile
+
+          target_os, target_arch = os.environ["TARGET_OS"], os.environ["TARGET_ARCH"]
+          name = f"artex-evidence-verify-{target_os}-{target_arch}"
+          binary = "artex-evidence-verify" + (".exe" if target_os == "windows" else "")
+          downloaded = Path(os.environ["ROUNDTRIP_DIR"]) / (name + ".zip")
+          assert downloaded.read_bytes() == (Path("dist") / (name + ".zip")).read_bytes()
+          with zipfile.ZipFile(downloaded) as archive:
+              assert set(archive.namelist()) == {name + "/" + entry for entry in (binary, "LICENSE", "README.md")}
+              binary_bytes = archive.read(name + "/" + binary)
+          if (target_os, target_arch) == ("linux", "amd64"):
+              with tempfile.TemporaryDirectory() as directory:
+                  executable = Path(directory) / binary
+                  executable.write_bytes(binary_bytes)
+                  executable.chmod(0o755)
+                  fixture = Path(directory) / "report-only.zip"
+                  with zipfile.ZipFile(fixture, "w") as archive:
+                      archive.writestr("report.md", "# Synthetic report without bound traffic\n")
+                  digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
+                  for options, status in (([], 0), (["-sha256", digest], 0), (["-require-bindings"], 3), (["-sha256", "0" * 64], 1)):
+                      result = subprocess.run([str(executable), "-json", *options, str(fixture)], capture_output=True, text=True, check=False, timeout=30)
+                      assert result.returncode == status, (options, result.returncode, result.stdout, result.stderr)
+                      payload = json.loads(result.stdout)
+                      if status in (0, 3):
+                          assert payload["outcome"] == "no-bound-traffic", payload
+          print("Downloaded verifier distribution verified:", downloaded.name)
+          PY
