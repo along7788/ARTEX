@@ -83,10 +83,51 @@ ARTEX_SANDBOX=off
 ### Tool availability in required mode
 
 Task commands use the tools installed in the worker image. The stock worker
-includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python. The panel and
-worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
-[the worker Dockerfile](../Dockerfile.worker). The task egress policy also
-applies to any runtime dependency downloads initiated inside the worker.
+includes Bash, curl, DNS utilities, Git, jq, Nmap, Python, and pinned releases of
+Nuclei, httpx, and Katana. The panel and worker use the shared version pins in
+[`scripts/tool-versions.env`](../scripts/tool-versions.env); the panel still has
+additional tools. The selected tools and Nuclei templates are installed at image
+build time. Their presence in the panel or in a registered shell-tool description
+does not establish that a custom or older worker contains them.
+
+Run the following through the task's existing Bash tool to check that task's
+actual execution environment:
+
+```bash
+artex-tool-inventory --check
+```
+
+The command reads `/opt/artex/tool-manifest.json`, checks the fixed executable
+paths, binary hashes and reported versions, and reports JSON. It also checks the
+bundled Nuclei templates' commit marker and readability. The template check does
+not recompute a Git tree or revalidate every template: the image build verifies
+the pinned upstream commit and installs the templates in the read-only root
+filesystem. A registered tool or a manifest entry alone is not an availability
+check. Any failed check exits nonzero, with the reason included in the JSON.
+
+This inventory is local and does not scan a target, download dependencies, or
+update templates. Missing tools, a version mismatch, a failed probe, or an older
+worker without the inventory command mean the environment is not yet verified;
+they are not evidence that a target has no vulnerabilities. Rebuild the worker
+image or select a suitable image before resuming a task that needs those tools.
+The existing `missing_executable` diagnostic continues to report commands that
+are unavailable when executed.
+
+To check a locally built image under the normal read-only, unprivileged worker
+conditions without any network access:
+
+```bash
+docker run --rm --network none --read-only --user 10001:10001 \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+  --tmpfs /home/exec:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 \
+  artex-worker:local artex-tool-inventory --check
+```
+
+CI builds the worker for `linux/amd64` and `linux/arm64`, runs this check, and lists
+the bundled Nuclei templates with the network disabled. A custom worker should
+provide an equivalent capability check. All actual task network requests remain
+subject to the task egress policy.
 
 In required mode, a finding retest gets its own worker, egress proxy and
 workspace at `tasks/retest-<conversation-id>`. Bash and the confined file tools

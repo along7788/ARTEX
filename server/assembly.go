@@ -360,22 +360,22 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 				out = append(out, resolve(inst, row))
 			}
 		}
-		// shell hints: user-defined kind="shell" tools are not callable — they are
-		// environment declarations that tell the model which command-line tools are
-		// installed. Collect the ones bound to this agent and append to Bash's description.
+		// Shell rows are registered metadata, not proof of installation in the
+		// current worker. Keep capability checks on Bash's existing execution route.
 		var shellHints []string
 		for _, row := range rows {
 			if row.Kind == "shell" && row.Enabled && contains(row.Agents, agentKey) {
 				shellHints = append(shellHints, "- "+row.Key+": "+row.Description)
 			}
 		}
+		note := "\n\nBefore first using the bundled nuclei, httpx or katana in each execution runtime, run /usr/local/bin/artex-tool-inventory --check through Bash in that same runtime. This offline inventory checks fixed binary versions/checksums and the template commit marker/readability; it does not establish scan coverage. Read each JSON status: ready, missing, version_mismatch or probe_failed. A missing inventory command or a non-ready dependency is an environment failure, not assessment evidence; report it without automatic installation or updates."
 		if len(shellHints) > 0 {
-			note := "\n\nThe following tools are installed in this bash environment and can be called directly via Bash:\n" + strings.Join(shellHints, "\n")
-			for i, t := range out {
-				if t.Name() == "Bash" {
-					out[i] = agent.DecorateTool(t, t.Description()+note, t.InputSchema())
-					break
-				}
+			note += "\n\nRegistered shell-tool information (availability in the current worker has not been verified):\n" + strings.Join(shellHints, "\n")
+		}
+		for i, t := range out {
+			if t.Name() == "Bash" {
+				out[i] = agent.DecorateTool(t, t.Description()+note, t.InputSchema())
+				break
 			}
 		}
 		// interactive shell: gated purely by the agent's interactive_shell flag (like

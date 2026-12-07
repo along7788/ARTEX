@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -16,6 +18,13 @@ func names(tools []actool.CoreTool) map[string]actool.CoreTool {
 		m[t.Name()] = t
 	}
 	return m
+}
+
+// Keep the SDK Bash metadata but return a controlled failure without executing a shell.
+type wireMissingExecutableBash struct{ actool.CoreTool }
+
+func (*wireMissingExecutableBash) Call(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+	return actool.Errorf("bash: line 1: artex_missing_tool_fixture: command not found"), nil
 }
 
 // TestWireTools verifies end-to-end against the live dev PG: wireTools seeds the
@@ -36,8 +45,8 @@ func TestWireTools(t *testing.T) {
 	t.Cleanup(func() { agent.SetToolResolve(nil) })
 	// Prevent interactive-shell Bash decoration: if the worker agent has
 	// interactive_shell=true in the DB, ToolResolve would append a note to
-	// Bash's description. Disable that for this test so the undecorated
-	// pass-through assertion holds regardless of DB state.
+	// Bash's description. Disable that to keep this test independent of DB state;
+	// the worker capability inventory note is always appended.
 	t.Setenv("AGENT_CORE_DISABLE_INTERACTIVE_SHELL", "1")
 
 	// Seeding populated the catalog.
@@ -56,13 +65,28 @@ func TestWireTools(t *testing.T) {
 	if _, ok := worker["record_fact"]; !ok {
 		t.Error("worker lost record_fact")
 	}
-	// SDK generic tools aren't seeded, so their descriptions remain unchanged.
+	// SDK generic tools aren't seeded. Bash retains its original description and
+	// schema while allowing the runtime's capability guidance to be appended.
 	if bash, ok := worker["Bash"]; !ok {
 		t.Error("worker lost Bash")
-	} else if bash.Description() != actool.NewBash().Description() {
-		t.Error("Bash description changed unexpectedly")
-	} else if _, ok := bash.(*diagnosedShellTool); !ok {
-		t.Error("Bash is missing the runtime missing-executable diagnostic wrapper")
+	} else {
+		if !strings.HasPrefix(bash.Description(), actool.NewBash().Description()) {
+			t.Error("Bash lost its original description")
+		}
+		if !reflect.DeepEqual(bash.InputSchema(), actool.NewBash().InputSchema()) {
+			t.Error("Bash input schema changed unexpectedly")
+		}
+	}
+	// Check diagnostic behavior through all decorators, rather than depending on
+	// diagnosedShellTool being the outermost concrete type.
+	failureBase := []actool.CoreTool{&wireMissingExecutableBash{CoreTool: actool.NewBash()}}
+	failureBash := names(agent.ToolResolve()(ctx, "worker", failureBase))["Bash"]
+	if failureBash == nil {
+		t.Fatal("worker lost fixture Bash")
+	}
+	result, err := failureBash.Call(ctx, nil, nil)
+	if err != nil || !result.IsError || !strings.Contains(result.Flatten(), "[ARTEX diagnostic: missing_executable]") {
+		t.Errorf("Bash lost missing-executable diagnosis: result=%+v, err=%v", result, err)
 	}
 	// planner is not bound to record_fact → resolving a base that contains it drops it.
 	planner := names(agent.ToolResolve()(ctx, "planner", base))

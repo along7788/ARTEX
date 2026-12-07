@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # ARTEX isolated per-task worker image (CONTRACT.md §4).
 # Runs as uid/gid 10001, read-only rootfs, cap_drop ALL, no-new-privileges,
 # mounted ONLY with /app/data/tasks/<id>:/workspace:rw and connected ONLY to
@@ -9,6 +10,27 @@ COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 ARG TARGETOS=linux
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap
+
+# Install only the minimal web toolbox here. The panel's broader tool collection
+# remains in Dockerfile; both profiles use the same reviewed release pins.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl git unzip \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/tool-versions.env scripts/install-pinned-tools.sh /build-tools/
+ARG TARGETARCH
+ARG NUCLEI_VERSION
+ARG NUCLEI_SHA256_AMD64
+ARG NUCLEI_SHA256_ARM64
+ARG HTTPX_VERSION
+ARG HTTPX_SHA256_AMD64
+ARG HTTPX_SHA256_ARM64
+ARG KATANA_VERSION
+ARG KATANA_SHA256_AMD64
+ARG KATANA_SHA256_ARM64
+ARG NUCLEI_TEMPLATES_VERSION
+ARG NUCLEI_TEMPLATES_COMMIT
+RUN sh /build-tools/install-pinned-tools.sh worker "${TARGETARCH:-amd64}" /
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN set -eux; \
@@ -32,6 +54,12 @@ RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -j0 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
 RUN chmod 0755 /usr/local/bin/artex-exec-wrap
 
+COPY --from=tools /out/ /usr/local/bin/
+COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
+COPY --from=tools /opt/artex/tool-manifest.json /opt/artex/tool-manifest.json
+COPY scripts/worker-tool-inventory.py /usr/local/bin/artex-tool-inventory
+RUN chmod 0555 /usr/local/bin/artex-tool-inventory
+
 # Bundled ffuf wordlists: the agent runs in this image, not in the panel.
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
@@ -41,6 +69,15 @@ WORKDIR /workspace
 ENV HOME=/home/exec \
     LANG=C.UTF-8 \
     TERM=xterm \
+    NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
+    DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true \
     WORDLISTS_DIR=/opt/wordlists \
     FFUF_WORDLISTS_DIR=/opt/wordlists
+# Version/hash and template checks run as the actual Worker identity, offline.
+# Also smoke-test the final image with a read-only rootfs and runtime tmpfs mounts.
+RUN --network=none set -eu; \
+    artex-tool-inventory --check >/dev/null; \
+    templates="$(nuclei -tl -silent -duc | wc -l)"; \
+    echo "nuclei templates visible to worker: $templates"; \
+    test "$templates" -gt 10000
 CMD ["sleep", "infinity"]
