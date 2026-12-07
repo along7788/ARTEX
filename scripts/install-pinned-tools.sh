@@ -13,7 +13,7 @@ case "$profile" in panel|worker) ;; *) echo "unsupported tool profile: $profile"
 case "$arch" in amd64|arm64) ;; *) echo "unsupported architecture: $arch" >&2; exit 2 ;; esac
 case "$3" in /*) dest=${3%/} ;; *) echo "DESTDIR must be an absolute path" >&2; exit 2 ;; esac
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=scripts/tool-versions.env
 . "$script_dir/tool-versions.env"
 
