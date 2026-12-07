@@ -1,0 +1,68 @@
+name: task-mcp
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/task-mcp.yml'
+      - 'Dockerfile.mcp-rea'
+      - 'Dockerfile.egress-proxy'
+      - 'sandbox/**'
+      - 'cmd/artex-mcp-bridge/**'
+      - 'cmd/artex-exec-wrap/**'
+      - 'cmd/artex-egress-proxy/**'
+      - 'cmd/artex-runner/**'
+      - 'agent/sandbox.go'
+      - 'server/mcp*.go'
+      - 'server/assembly.go'
+      - 'server/platform_tools.go'
+      - 'go.mod'
+      - 'go.sum'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: task-mcp-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker-isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build local MCP runtime and scope proxy
+        run: |
+          docker info
+          docker buildx build --load --target runtime \
+            -f Dockerfile.mcp-rea -t artex-mcp-runtime:ci .
+          docker buildx build --load \
+            -f Dockerfile.egress-proxy -t artex-egress-proxy:mcp-ci .
+      - name: Compile isolated test binary
+        run: go test -race -c -o "$RUNNER_TEMP/task-mcp.test" ./sandbox
+      - name: Exercise real Docker task and MCP lifecycles
+        # The runner chowns bind-mounted task directories to uid 10001.
+        # Build as the ordinary user, then run only this fixture as root on
+        # the disposable Linux runner so the ownership transition succeeds.
+        env:
+          ARTEX_MCP_TEST_IMAGE: artex-mcp-runtime:ci
+          ARTEX_MCP_TEST_PROXY_IMAGE: artex-egress-proxy:mcp-ci
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env \
+            ARTEX_MCP_TEST_IMAGE="$ARTEX_MCP_TEST_IMAGE" \
+            ARTEX_MCP_TEST_PROXY_IMAGE="$ARTEX_MCP_TEST_PROXY_IMAGE" \
+            "$RUNNER_TEMP/task-mcp.test" \
+            -test.run '^TestDockerMCPIsolation$' -test.v -test.count=1 -test.timeout=10m \
+            2>&1 | tee "$RUNNER_TEMP/task-mcp.log"
+          # A missing image variable makes this opt-in Go test skip. Require
+          # its explicit PASS so a skipped fixture cannot make this job green.
+          grep -F -- '--- PASS: TestDockerMCPIsolation (' "$RUNNER_TEMP/task-mcp.log"
