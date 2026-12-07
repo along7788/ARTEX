@@ -14,6 +14,10 @@
 # built-in /app/skills; this file does not mount a host skills/ directory. To use
 # custom skills, copy them into a host directory and add
 # `- ./skills:/app/skills` to the artex volumes.
+# ARTEX_IMAGE_PREFIX selects the full image repository without a tag or component
+# suffix (default: ghcr.io/baarai/artex). Set it to a fork's lowercase repository
+# only after that fork has published all four images for ARTEX_IMAGE_TAG.
+# See docs/FORK_DEPLOYMENT.md for first-fork builds and image overrides.
 # Log rotation for the long-running services: Docker's default json-file driver
 # keeps container logs without a size limit, so a chatty task can fill the disk
 # (on Docker Desktop, a full VM disk turns the whole VM read-only).
@@ -22,6 +26,11 @@ x-logging: &default-logging
   options:
     max-size: "10m"
     max-file: "3"
+
+# A custom worker/proxy reference must be both pulled by Compose and passed to
+# the runner. Keep each expression in one place so those references cannot drift.
+x-worker-image: &worker-image ${ARTEX_WORKER_IMAGE:-${ARTEX_IMAGE_PREFIX:-ghcr.io/baarai/artex}-worker:${ARTEX_IMAGE_TAG:-0.7.1}}
+x-egress-proxy-image: &egress-proxy-image ${ARTEX_EGRESS_PROXY_IMAGE:-${ARTEX_IMAGE_PREFIX:-ghcr.io/baarai/artex}-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.1}}
 
 services:
   postgres:
@@ -41,7 +50,7 @@ services:
     restart: unless-stopped
 
   artex:
-    image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: ${ARTEX_IMAGE_PREFIX:-ghcr.io/baarai/artex}:${ARTEX_IMAGE_TAG:-0.7.1}
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
     # or file capability may raise them back to root.
     security_opt:
@@ -103,7 +112,7 @@ services:
     restart: unless-stopped
 
   artex-runner:
-    image: ghcr.io/baarai/artex-runner:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: ${ARTEX_IMAGE_PREFIX:-ghcr.io/baarai/artex}-runner:${ARTEX_IMAGE_TAG:-0.7.1}
     networks:
       - runner-net
     volumes:
@@ -116,8 +125,8 @@ services:
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
-      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.1}}
-      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.1}}
+      ARTEX_WORKER_IMAGE: *worker-image
+      ARTEX_EGRESS_PROXY_IMAGE: *egress-proxy-image
       ARTEX_WORKSPACE_ROOT: /app/data/tasks
       ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-./data/tasks}
       ARTEX_AUDIT_ROOT: /app/data/egress-audit
@@ -136,11 +145,11 @@ services:
   # Images the runner instantiates per task. They are pulled with
   # `docker compose -f docker-compose.ghcr.yml --profile build-only pull`.
   artex-worker:
-    image: ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: *worker-image
     profiles: ["build-only"]
 
   artex-egress-proxy:
-    image: ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: *egress-proxy-image
     profiles: ["build-only"]
 
 networks:
