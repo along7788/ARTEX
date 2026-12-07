@@ -82,7 +82,7 @@ jobs:
 
   # ③ Collect all zips → create the GitHub Release
   release:
-    needs: [binaries, sandbox-images]
+    needs: [binaries, docker, sandbox-images]
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the Release (softprops/action-gh-release)
@@ -153,8 +153,8 @@ jobs:
           body_path: ${{ runner.temp }}/release-body.md
 
   # ④ Sandbox images: the runner, the per-task worker and the egress proxy.
-  # The panel image above is useless for agent execution without them when
-  # ARTEX_SANDBOX=required, so they are published from the same tag.
+  # The panel needs them for agent execution when ARTEX_SANDBOX=required,
+  # so all four images use the same repository prefix and release tag.
   sandbox-images:
     runs-on: ubuntu-latest
     permissions:
@@ -168,6 +168,12 @@ jobs:
           - { name: egress-proxy, dockerfile: Dockerfile.egress-proxy }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Resolve GHCR image prefix
+        id: image
+        env:
+          ARTEX_RELEASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          printf 'prefix=ghcr.io/%s\n' "${ARTEX_RELEASE_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Log in to GitHub Container Registry
@@ -180,7 +186,7 @@ jobs:
       - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
-          images: ghcr.io/baarai/artex-${{ matrix.name }}
+          images: ${{ steps.image.outputs.prefix }}-${{ matrix.name }}
           tags: |
             type=ref,event=tag
             type=semver,pattern={{version}}
@@ -200,17 +206,18 @@ jobs:
           sbom: true
       - name: Verify the image pulls anonymously
         if: github.event_name == 'push'
+        env:
+          ARTEX_VERIFY_IMAGE: ${{ steps.image.outputs.prefix }}-${{ matrix.name }}:${{ github.ref_name }}
         run: |
-          tag="${GITHUB_REF_NAME}"
-          image="ghcr.io/baarai/artex-${{ matrix.name }}:${tag}"
           cfg="$(mktemp -d)"
+          trap 'rm -rf "$cfg"' EXIT
           for attempt in 1 2 3; do
-            if DOCKER_CONFIG="$cfg" docker manifest inspect "$image" >/dev/null; then
+            if DOCKER_CONFIG="$cfg" docker manifest inspect "$ARTEX_VERIFY_IMAGE" >/dev/null; then
               exit 0
             fi
             sleep 10
           done
-          echo "anonymous pull of $image is denied; set the package visibility to Public" >&2
+          echo "anonymous pull of $ARTEX_VERIFY_IMAGE is denied; set the package visibility to Public" >&2
           exit 1
 
   # ⑤ Multi-arch image → push to GitHub Container Registry (and optionally Docker Hub
@@ -225,6 +232,12 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Resolve GHCR image prefix
+        id: image
+        env:
+          ARTEX_RELEASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          printf 'prefix=ghcr.io/%s\n' "${ARTEX_RELEASE_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Log in to GitHub Container Registry
@@ -244,7 +257,7 @@ jobs:
         id: meta
         with:
           images: |
-            ghcr.io/${{ github.repository }}
+            ${{ steps.image.outputs.prefix }}
             ${{ vars.DOCKERHUB_ENABLED == 'true' && vars.DOCKERHUB_IMAGE || '' }}
           tags: |
             type=ref,event=tag
@@ -270,15 +283,16 @@ jobs:
       # Use an empty Docker config so the registry login above cannot mask it.
       - name: Verify the image pulls anonymously
         if: github.event_name == 'push'
+        env:
+          ARTEX_VERIFY_IMAGE: ${{ steps.image.outputs.prefix }}:${{ github.ref_name }}
         run: |
-          repo="${GITHUB_REPOSITORY,,}"
-          tag="${GITHUB_REF_NAME}"
           cfg="$(mktemp -d)"
+          trap 'rm -rf "$cfg"' EXIT
           for attempt in 1 2 3; do
-            if DOCKER_CONFIG="$cfg" docker manifest inspect "ghcr.io/${repo}:${tag}" >/dev/null; then
+            if DOCKER_CONFIG="$cfg" docker manifest inspect "$ARTEX_VERIFY_IMAGE" >/dev/null; then
               exit 0
             fi
             sleep 10
           done
-          echo "anonymous pull of ghcr.io/${repo}:${tag} is denied; set the package visibility to Public" >&2
+          echo "anonymous pull of $ARTEX_VERIFY_IMAGE is denied; set the package visibility to Public" >&2
           exit 1
